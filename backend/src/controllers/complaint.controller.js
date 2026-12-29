@@ -1,15 +1,14 @@
 /**
  * complaint.controller.js
- * 
- * Main Complaint Controller for Express + PostgreSQL.
- * Handles CRUD operations, filtering, upvoting, status updates, and resolutions.
+ *
+ * Main Complaint Controller for Express + PostgreSQL with strict RBAC enforcement.
  */
 
 import Complaint from "../models/Complaint.js";
-import User from "../models/User.js";
 import { query } from "../config/db.js";
 import { ApiResponse } from "../utils/apiResponse.js";
 import { ApiError } from "../utils/apiError.js";
+import { ROLES } from "../utils/rbac.js";
 import {
   routeDepartmentHook,
   calculatePriorityScoreHook,
@@ -19,13 +18,51 @@ import {
   onComplaintUpvotedHook,
 } from "../services/hooks/businessLogicHooks.js";
 
-// Configurable duplicate complaint search radius in meters
 export const DUPLICATE_COMPLAINT_RADIUS_METERS = 100;
+
+/**
+ * Helper to verify department staff can only access complaints assigned to their own department
+ */
+function assertDepartmentOwnership(user, targetDepartment) {
+  if (user.role === ROLES.DEPARTMENT_STAFF) {
+    if (!user.department || (targetDepartment || "").toLowerCase() !== user.department.toLowerCase()) {
+      throw new ApiError(
+        403,
+        "Access forbidden. You are only authorized to access complaints assigned to your own department."
+      );
+    }
+  }
+}
+
+/**
+ * Sanitize reporter email/PII for non-admin, non-owner viewers
+ */
+function sanitizeComplaintForViewer(complaint, user) {
+  if (!complaint) return complaint;
+  const isOwner = complaint.reportedBy?.id && Number(complaint.reportedBy.id) === Number(user.id);
+  const isAdmin = user.role === ROLES.CITY_ADMIN;
+
+  if (isAdmin || isOwner) {
+    return { ...complaint, isOwner: Boolean(isOwner) };
+  }
+
+  return {
+    ...complaint,
+    isOwner: false,
+    reportedBy: complaint.reportedBy
+      ? {
+          id: complaint.reportedBy.id,
+          name: complaint.reportedBy.name,
+          role: complaint.reportedBy.role,
+        }
+      : null,
+  };
+}
 
 /**
  * @route   POST /api/complaints
  * @desc    Submit a new civic complaint (checks for active duplicates within radius)
- * @access  Public / Optional Auth
+ * @access  Private (CITIZEN only)
  */
 export async function createComplaintHandler(req, res, next) {
   try {
@@ -38,25 +75,21 @@ export async function createComplaintHandler(req, res, next) {
       lat,
       lng,
       photoUrl,
-      citizenName,
     } = req.body;
 
-    // Validate required fields
     if (!category) throw new ApiError(400, "Category is required (pothole, garbage, streetlight, water, other)");
     if (!description || description.trim().length < 5) {
       throw new ApiError(400, "Description must be at least 5 characters long");
     }
 
-    // Format location
     const finalAddress = address || (typeof location === "string" ? location : location?.address);
-    const finalLat = lat !== undefined && lat !== null ? Number(lat) : (location?.lat || 23.3441);
-    const finalLng = lng !== undefined && lng !== null ? Number(lng) : (location?.lng || 85.3096);
+    const finalLat = lat !== undefined && lat !== null ? Number(lat) : location?.lat || 23.3441;
+    const finalLng = lng !== undefined && lng !== null ? Number(lng) : location?.lng || 85.3096;
 
     if (!finalAddress) {
       throw new ApiError(400, "Location address is required");
     }
 
-    // Check for existing active duplicate in PostgreSQL within proximity radius or matching address
     const existingDuplicate = await Complaint.findActiveDuplicate({
       category,
       lat: finalLat,
@@ -71,14 +104,13 @@ export async function createComplaintHandler(req, res, next) {
           200,
           {
             isDuplicate: true,
-            duplicateComplaint: existingDuplicate,
+            duplicateComplaint: sanitizeComplaintForViewer(existingDuplicate, req.user),
           },
           "A matching active complaint already exists in this area."
         )
       );
     }
 
-    // Fallback title generation
     const categoryTitleMap = {
       pothole: "Pothole / Road Damage Reported",
       garbage: "Garbage Overflow / Waste Clearance",
@@ -88,7 +120,6 @@ export async function createComplaintHandler(req, res, next) {
     };
     const finalTitle = title || `${categoryTitleMap[category] || "Civic Complaint"} at ${finalAddress.substring(0, 30)}`;
 
-    // Auto-route department
     const assignedDepartment = await routeDepartmentHook({
       category,
       title: finalTitle,
@@ -96,21 +127,18 @@ export async function createComplaintHandler(req, res, next) {
       location: { address: finalAddress, lat: finalLat, lng: finalLng },
     });
 
-    // Calculate target SLA deadline
     const slaDeadline = await calculateSlaDeadlineHook({ category, department: assignedDepartment });
 
-    // Determine reporting user
-    const reportedBy = req.user ? req.user.id : null;
-    const finalCitizenName = citizenName || req.user?.name || "Anonymous Citizen";
+    // Authoritative ownership always comes from verified DB user
+    const reportedBy = req.user.id;
+    const finalCitizenName = req.user.name;
 
-    // Initial baseline priority score
     const initialPriority = await calculatePriorityScoreHook({
       upvotes: [],
       upvoteCount: 0,
       createdAt: new Date(),
     });
 
-    // Create complaint in PostgreSQL
     const complaint = await Complaint.create({
       title: finalTitle,
       category,
@@ -119,7 +147,7 @@ export async function createComplaintHandler(req, res, next) {
       address: finalAddress,
       lat: finalLat,
       lng: finalLng,
-      status: "Reported",
+      status: "Pending",
       department: assignedDepartment,
       reportedBy,
       citizenName: finalCitizenName,
@@ -127,7 +155,6 @@ export async function createComplaintHandler(req, res, next) {
       slaDeadline,
     });
 
-    // Trigger notification hook
     await onComplaintCreatedHook(complaint, req.user);
 
     return res.status(201).json(
@@ -135,7 +162,7 @@ export async function createComplaintHandler(req, res, next) {
         201,
         {
           isDuplicate: false,
-          ...complaint,
+          ...sanitizeComplaintForViewer(complaint, req.user),
         },
         "Complaint submitted and auto-routed successfully"
       )
@@ -147,8 +174,8 @@ export async function createComplaintHandler(req, res, next) {
 
 /**
  * @route   GET /api/complaints
- * @desc    Get complaints list with query filters (status, category, department, search, pagination, sorting)
- * @access  Public
+ * @desc    Get complaints list strictly scoped to caller's role & department
+ * @access  Private (Authenticated)
  */
 export async function getComplaintsHandler(req, res, next) {
   try {
@@ -163,6 +190,22 @@ export async function getComplaintsHandler(req, res, next) {
       limit = 50,
     } = req.query;
 
+    let scopedDepartment = department;
+
+    // Enforce strict department isolation for DEPARTMENT_STAFF
+    if (req.user.role === ROLES.DEPARTMENT_STAFF) {
+      if (!req.user.department) {
+        throw new ApiError(403, "No department is assigned to your staff account.");
+      }
+      if (department && department !== "all" && department.toLowerCase() !== req.user.department.toLowerCase()) {
+        throw new ApiError(
+          403,
+          "Access forbidden. You cannot view complaints assigned to another department."
+        );
+      }
+      scopedDepartment = req.user.department;
+    }
+
     const pageNumber = Math.max(1, parseInt(page, 10));
     const limitNumber = Math.min(100, Math.max(1, parseInt(limit, 10)));
     const offset = (pageNumber - 1) * limitNumber;
@@ -171,20 +214,22 @@ export async function getComplaintsHandler(req, res, next) {
       Complaint.findWithFilters({
         status,
         category,
-        department,
+        department: scopedDepartment,
         search,
         sortBy,
         sortOrder,
         limit: limitNumber,
         offset,
       }),
-      Complaint.countWithFilters({ status, category, department, search }),
+      Complaint.countWithFilters({ status, category, department: scopedDepartment, search }),
     ]);
+
+    const safeComplaints = complaints.map((c) => sanitizeComplaintForViewer(c, req.user));
 
     return res.status(200).json(
       new ApiResponse(
         200,
-        complaints,
+        safeComplaints,
         "Complaints retrieved successfully",
         {
           total: totalCount,
@@ -201,8 +246,8 @@ export async function getComplaintsHandler(req, res, next) {
 
 /**
  * @route   GET /api/complaints/:id
- * @desc    Get single complaint by integer ID or ticket ID (e.g. "COMP-101")
- * @access  Public
+ * @desc    Get single complaint by integer ID or ticket ID (enforces dept isolation)
+ * @access  Private (Authenticated)
  */
 export async function getComplaintByIdHandler(req, res, next) {
   try {
@@ -213,8 +258,14 @@ export async function getComplaintByIdHandler(req, res, next) {
       throw new ApiError(404, `Complaint with ID or Ticket '${id}' not found`);
     }
 
+    assertDepartmentOwnership(req.user, complaint.department);
+
     return res.status(200).json(
-      new ApiResponse(200, complaint, "Complaint details retrieved successfully")
+      new ApiResponse(
+        200,
+        sanitizeComplaintForViewer(complaint, req.user),
+        "Complaint details retrieved successfully"
+      )
     );
   } catch (error) {
     next(error);
@@ -223,25 +274,13 @@ export async function getComplaintByIdHandler(req, res, next) {
 
 /**
  * @route   PATCH /api/complaints/:id/status
- * @desc    Update complaint status
- * @access  Private / Authenticated
+ * @desc    Update complaint status (DEPARTMENT_STAFF for own dept, or CITIZEN verifying own complaint)
+ * @access  Private (DEPARTMENT_STAFF or CITIZEN)
  */
 export async function updateComplaintStatusHandler(req, res, next) {
   try {
     const { id } = req.params;
-    const { status, remarks, officerName, resolutionProofUrl, resolutionPhotoUrl, isResolved } = req.body;
-
-    const allowedStatuses = ["Reported", "Pending", "Assigned", "In Progress", "Pending Verification", "Resolved"];
-    
-    // Support boolean isResolved if sent from citizen verification
-    let targetStatus = status;
-    if (!targetStatus && isResolved !== undefined) {
-      targetStatus = isResolved ? "Resolved" : "Pending";
-    }
-
-    if (!targetStatus || !allowedStatuses.includes(targetStatus)) {
-      throw new ApiError(400, `Invalid status. Allowed values: [${allowedStatuses.join(", ")}]`);
-    }
+    const { status, remarks, resolutionProofUrl, resolutionPhotoUrl, isResolved } = req.body;
 
     const existing = await Complaint.findById(id);
     if (!existing) {
@@ -249,35 +288,76 @@ export async function updateComplaintStatusHandler(req, res, next) {
     }
 
     const previousStatus = existing.status;
-    const finalResolutionUrl = resolutionProofUrl || resolutionPhotoUrl || req.body.photoUrl || existing.resolutionProofUrl || existing.resolutionPhotoUrl;
+    let targetStatus = status;
 
-    if (targetStatus === "Resolved" && !finalResolutionUrl && !existing.resolutionProofUrl) {
-      throw new ApiError(400, "Resolution proof photo is required when marking a complaint as Resolved.");
+    if (req.user.role === ROLES.CITIZEN) {
+      // Citizens may ONLY verify or reopen their OWN complaint when it is Pending Verification
+      const isOwner = existing.reportedBy?.id && Number(existing.reportedBy.id) === Number(req.user.id);
+      if (!isOwner) {
+        throw new ApiError(403, "Access forbidden. You can only verify resolution of your own reported complaints.");
+      }
+      if (existing.status !== "Pending Verification") {
+        throw new ApiError(403, "Only complaints awaiting verification can be verified or reopened by a citizen.");
+      }
+      if (isResolved !== undefined) {
+        targetStatus = isResolved ? "Resolved" : "Pending";
+      }
+      if (!["Resolved", "Pending"].includes(targetStatus)) {
+        throw new ApiError(403, "Citizens can only confirm resolution ('Resolved') or reopen ('Pending').");
+      }
+    } else if (req.user.role === ROLES.DEPARTMENT_STAFF) {
+      assertDepartmentOwnership(req.user, existing.department);
+      const staffAllowed = ["Reported", "Pending", "Assigned", "In Progress", "Pending Verification", "Resolved"];
+      if (!targetStatus || !staffAllowed.includes(targetStatus)) {
+        throw new ApiError(400, `Invalid status. Allowed values: [${staffAllowed.join(", ")}]`);
+      }
+    } else {
+      throw new ApiError(403, `Role '${req.user.role}' is not authorized to change complaint status.`);
     }
 
-    const updatedComplaint = await Complaint.updateStatus(existing._id || existing.dbId || existing.id, {
+    const finalResolutionUrl =
+      resolutionProofUrl ||
+      resolutionPhotoUrl ||
+      req.body.photoUrl ||
+      existing.resolutionProofUrl ||
+      existing.resolutionPhotoUrl;
+
+    if ((targetStatus === "Resolved" || targetStatus === "Pending Verification") && !finalResolutionUrl) {
+      throw new ApiError(400, "Resolution proof photo is required when marking a complaint as fixed or resolved.");
+    }
+
+    const complaintDbId = existing._id || existing.dbId || existing.id;
+
+    await Complaint.updateStatus(complaintDbId, {
       status: targetStatus,
-      remarks,
-      officerName: officerName || req.user?.name || "Department Officer",
-      changedBy: req.user ? req.user.id : null,
+      remarks:
+        remarks ||
+        (req.user.role === ROLES.CITIZEN
+          ? targetStatus === "Resolved"
+            ? "Citizen verified resolution on the ground."
+            : "Citizen reopened complaint — issue not resolved satisfactorily."
+          : null),
+      officerName: req.user.name,
+      changedBy: req.user.id,
       resolutionProofUrl: finalResolutionUrl,
     });
 
-    // If citizen reopens the complaint, increment reopen_count
     if (previousStatus === "Pending Verification" && targetStatus === "Pending") {
       await query(
         "UPDATE complaints SET reopen_count = COALESCE(reopen_count, 0) + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $1",
-        [existing._id || existing.dbId || existing.id]
+        [complaintDbId]
       );
     }
 
-    const refreshed = await Complaint.findById(existing._id || existing.dbId || existing.id);
-
-    // Trigger Status Changed Hook
+    const refreshed = await Complaint.findById(complaintDbId);
     await onComplaintStatusChangedHook(refreshed, previousStatus, targetStatus, req.user);
 
     return res.status(200).json(
-      new ApiResponse(200, refreshed, `Complaint status updated to '${targetStatus}' successfully`)
+      new ApiResponse(
+        200,
+        sanitizeComplaintForViewer(refreshed, req.user),
+        `Complaint status updated to '${targetStatus}' successfully`
+      )
     );
   } catch (error) {
     next(error);
@@ -286,8 +366,8 @@ export async function updateComplaintStatusHandler(req, res, next) {
 
 /**
  * @route   POST /api/complaints/:id/upvote
- * @desc    Upvote a complaint (prevents duplicate upvotes per user via UNIQUE constraint)
- * @access  Public / Authenticated
+ * @desc    Upvote a complaint (strictly uses authenticated req.user.id)
+ * @access  Private (CITIZEN only)
  */
 export async function upvoteComplaintHandler(req, res, next) {
   try {
@@ -298,36 +378,18 @@ export async function upvoteComplaintHandler(req, res, next) {
       throw new ApiError(404, `Complaint with ID '${id}' not found`);
     }
 
-    // Resolve user ID from JWT auth token, body, or citizenName header
-    let userId = req.user ? req.user.id : (req.body.userId ? Number(req.body.userId) : null);
-
-    if (!userId) {
-      const citizenName = (req.body.citizenName || req.headers["x-citizen-name"] || req.body.userName || "Rahul Sharma").trim();
-      const citizenSlug = citizenName.toLowerCase().replace(/[^a-z0-9]/g, "");
-      const citizenEmail = req.body.email || `${citizenSlug || "citizen"}@civicpulse.org`;
-
-      let user = await User.findByEmail(citizenEmail);
-      if (!user) {
-        user = await User.create({
-          name: citizenName,
-          email: citizenEmail,
-          passwordHash: "$2a$10$demoHashForCitizenAutoCreation1234567890",
-          role: "citizen",
-        });
-      }
-      userId = user.id;
-    }
-
-    const result = await Complaint.addUpvote(existing._id || existing.dbId || existing.id, userId);
+    // Never trust client-supplied userId/email/header — always use verified DB user ID
+    const userId = req.user.id;
+    const complaintDbId = existing._id || existing.dbId || existing.id;
+    const result = await Complaint.addUpvote(complaintDbId, userId);
 
     if (result.alreadyUpvoted) {
       throw new ApiError(409, "You have already upvoted this complaint.");
     }
 
-    // Trigger upvote hook to recalculate priority score
-    await onComplaintUpvotedHook(result.complaint, req.user || { id: userId });
+    await onComplaintUpvotedHook(result.complaint, req.user);
 
-    const refreshed = await Complaint.findById(existing._id || existing.dbId || existing.id);
+    const refreshed = await Complaint.findById(complaintDbId);
 
     return res.status(200).json(
       new ApiResponse(
@@ -350,13 +412,13 @@ export async function upvoteComplaintHandler(req, res, next) {
 
 /**
  * @route   POST /api/complaints/:id/resolve
- * @desc    Mark a complaint as Resolved with mandatory proof photo
- * @access  Private (Department Staff / Admin)
+ * @desc    Upload resolution proof photo & mark resolved (DEPARTMENT_STAFF own dept only)
+ * @access  Private (DEPARTMENT_STAFF only)
  */
 export async function resolveComplaintHandler(req, res, next) {
   try {
     const { id } = req.params;
-    const { remarks, officerName } = req.body;
+    const { remarks } = req.body;
     const resolutionProofUrl = req.body.resolutionProofUrl || req.body.photoUrl;
 
     if (!resolutionProofUrl) {
@@ -368,21 +430,23 @@ export async function resolveComplaintHandler(req, res, next) {
       throw new ApiError(404, `Complaint with ID '${id}' not found`);
     }
 
-    const previousStatus = existing.status;
+    assertDepartmentOwnership(req.user, existing.department);
 
-    const resolvedComplaint = await Complaint.updateStatus(id, {
-      status: "Resolved",
-      remarks: remarks || "Issue resolved with attached proof of work.",
-      officerName: officerName || req.user?.name || "Resolving Officer",
-      changedBy: req.user ? req.user.id : null,
+    const previousStatus = existing.status;
+    const complaintDbId = existing._id || existing.dbId || existing.id;
+
+    const resolvedComplaint = await Complaint.updateStatus(complaintDbId, {
+      status: "Pending Verification",
+      remarks: remarks || "Issue resolved with attached proof of work. Awaiting citizen verification.",
+      officerName: req.user.name,
+      changedBy: req.user.id,
       resolutionProofUrl,
     });
 
-    // Trigger hook
-    await onComplaintStatusChangedHook(resolvedComplaint, previousStatus, "Resolved", req.user);
+    await onComplaintStatusChangedHook(resolvedComplaint, previousStatus, "Pending Verification", req.user);
 
     return res.status(200).json(
-      new ApiResponse(200, resolvedComplaint, "Complaint marked as Resolved with proof photo")
+      new ApiResponse(200, resolvedComplaint, "Resolution proof uploaded and submitted for citizen verification")
     );
   } catch (error) {
     next(error);

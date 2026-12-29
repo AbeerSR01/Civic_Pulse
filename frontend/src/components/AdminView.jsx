@@ -10,28 +10,32 @@ import {
   Map,
   Table,
   BarChart3,
-  User,
-  ArrowRight,
   RotateCcw,
-  SlidersHorizontal,
-  X
+  SlidersHorizontal
 } from "lucide-react";
 import { CATEGORY_LABELS } from "../utils/departmentAssigner";
 import { calculatePriority, isSLAOverdue } from "../utils/priorityCalculator";
 import AdminMapView from "./AdminMapView";
 import AdminAnalyticsView from "./AdminAnalyticsView";
+import AdminManagementPanel from "./AdminManagementPanel";
+import { Users } from "lucide-react";
 
 /**
  * Modern Minimalist AdminView Component
- * 
+ *
  * Premium Monochrome + Signature Orange (#FF6B00) Accent
  */
-export default function AdminView({ complaints, userName, setUserName }) {
-  // Input state for sign-in
-  const [loginInput, setLoginInput] = useState("");
+export default function AdminView({ complaints, user }) {
+  const userName = user?.name || "Administrator";
 
-  // Admin View Mode ('table' | 'map' | 'analytics')
+  // Admin View Mode ('table' | 'map' | 'analytics' | 'management')
   const [viewMode, setViewMode] = useState("table");
+  const [dynamicDepartments, setDynamicDepartments] = useState([
+    "Public Works",
+    "Sanitation",
+    "Electrical",
+    "Water Supply",
+  ]);
 
   // Filter States
   const [searchTerm, setSearchTerm] = useState("");
@@ -39,95 +43,6 @@ export default function AdminView({ complaints, userName, setUserName }) {
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [departmentFilter, setDepartmentFilter] = useState("all");
   const [onlyOverdue, setOnlyOverdue] = useState(false);
-
-  // Sign-in Screen
-  if (!userName) {
-    const demoAdminProfiles = [
-      { name: "Director S. Verma", role: "Municipal Commissioner", dept: "Urban Governance" },
-      { name: "Chief Admin K. Patel", role: "City Operations Head", dept: "Central Command" },
-    ];
-
-    return (
-      <div className="max-w-lg mx-auto px-4 py-16">
-        <div className="bg-white p-8 sm:p-10 rounded-2xl shadow-xs border border-[#E5E5E5] text-center space-y-6">
-          <div className="w-12 h-12 bg-[#111111] text-[#FF6B00] rounded-xl flex items-center justify-center mx-auto border border-[#111111]">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
-
-          <div>
-            <h2 className="text-xl font-bold text-[#111111] tracking-tight">Admin Portal Sign-In</h2>
-            <p className="text-xs text-[#6B6B6B] mt-1.5 leading-relaxed">
-              Enter your administrator name to access citywide analytics, priority heatmaps, and municipal department oversight.
-            </p>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (loginInput.trim()) {
-                setUserName(loginInput.trim());
-              }
-            }}
-            className="space-y-4 text-left"
-          >
-            <div>
-              <label className="block text-xs font-bold text-[#111111] uppercase tracking-wider mb-1.5">
-                Administrator Name
-              </label>
-              <input
-                type="text"
-                required
-                value={loginInput}
-                onChange={(e) => setLoginInput(e.target.value)}
-                placeholder="e.g. Director S. Verma"
-                className="w-full bg-[#F5F5F5] border border-[#E5E5E5] text-[#111111] rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#FF6B00]/20 focus:border-[#FF6B00] transition-all placeholder:text-[#6B6B6B]/60"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full bg-[#111111] hover:bg-black text-white font-bold py-2.5 rounded-xl shadow-xs hover:shadow transition-all text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-            >
-              <span>Continue to Admin Dashboard</span>
-              <ArrowRight className="w-4 h-4 text-[#FF6B00]" />
-            </button>
-          </form>
-
-          {/* Quick Demo Profiles */}
-          <div className="pt-4 border-t border-[#E5E5E5] text-left">
-            <p className="text-[11px] font-bold text-[#6B6B6B] uppercase tracking-wider mb-2.5">
-              Or pick an administrator:
-            </p>
-            <div className="grid grid-cols-1 gap-2">
-              {demoAdminProfiles.map((profile) => (
-                <button
-                  key={profile.name}
-                  type="button"
-                  onClick={() => setUserName(profile.name)}
-                  className="flex items-center justify-between p-2.5 rounded-xl border border-[#E5E5E5] hover:border-[#FF6B00] hover:bg-[#FFF1E6]/50 text-left transition group cursor-pointer bg-[#F5F5F5]/60"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-[#111111] text-white flex items-center justify-center font-bold text-xs">
-                      {profile.name[0]}
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold text-[#111111] group-hover:text-[#FF6B00] transition">
-                        {profile.name}
-                      </p>
-                      <p className="text-[11px] text-[#6B6B6B]">{profile.role}</p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] text-[#6B6B6B] group-hover:text-[#FF6B00] font-semibold flex items-center gap-0.5">
-                    Select <ArrowRight className="w-3 h-3" />
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   // Summary Metrics
   const totalCount = complaints.length;
@@ -182,22 +97,13 @@ export default function AdminView({ complaints, userName, setUserName }) {
             <span className="text-xs text-[#6B6B6B]">
               Admin: <strong className="text-[#111111] font-bold">{userName}</strong>
             </span>
-            <button
-              onClick={() => {
-                setUserName("");
-                setLoginInput("");
-              }}
-              className="text-[11px] font-bold text-[#111111] hover:text-[#FF6B00] bg-[#F5F5F5] hover:bg-[#FFF1E6] px-2 py-0.5 rounded-md border border-[#E5E5E5] transition cursor-pointer"
-            >
-              Switch
-            </button>
           </div>
 
           {/* Segmented View Switcher */}
-          <div className="bg-[#F5F5F5] p-1 rounded-xl flex items-center gap-1 border border-[#E5E5E5]">
+          <div className="bg-[#F5F5F5] p-1 rounded-xl flex items-center gap-1 border border-[#E5E5E5] overflow-x-auto">
             <button
               onClick={() => setViewMode("table")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                 viewMode === "table"
                   ? "bg-white text-[#111111] shadow-2xs border border-[#E5E5E5]"
                   : "text-[#6B6B6B] hover:text-[#111111]"
@@ -209,19 +115,19 @@ export default function AdminView({ complaints, userName, setUserName }) {
 
             <button
               onClick={() => setViewMode("map")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                 viewMode === "map"
                   ? "bg-white text-[#111111] shadow-2xs border border-[#E5E5E5]"
                   : "text-[#6B6B6B] hover:text-[#111111]"
               }`}
             >
               <Map className="w-3.5 h-3.5" />
-              <span>Map & Heatmap</span>
+              <span>Map &amp; Heatmap</span>
             </button>
 
             <button
               onClick={() => setViewMode("analytics")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                 viewMode === "analytics"
                   ? "bg-white text-[#111111] shadow-2xs border border-[#E5E5E5]"
                   : "text-[#6B6B6B] hover:text-[#111111]"
@@ -229,6 +135,18 @@ export default function AdminView({ complaints, userName, setUserName }) {
             >
               <BarChart3 className="w-3.5 h-3.5" />
               <span>Analytics</span>
+            </button>
+
+            <button
+              onClick={() => setViewMode("management")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                viewMode === "management"
+                  ? "bg-white text-[#111111] shadow-2xs border border-[#E5E5E5]"
+                  : "text-[#6B6B6B] hover:text-[#111111]"
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Depts &amp; Staff</span>
             </button>
           </div>
         </div>
@@ -299,6 +217,13 @@ export default function AdminView({ complaints, userName, setUserName }) {
         <AdminMapView complaints={complaints} />
       ) : viewMode === "analytics" ? (
         <AdminAnalyticsView complaints={complaints} />
+      ) : viewMode === "management" ? (
+        <AdminManagementPanel
+          currentUser={user}
+          onDepartmentsUpdated={(depts) =>
+            setDynamicDepartments(depts.map((d) => d.name).filter(Boolean))
+          }
+        />
       ) : (
         <div className="space-y-4">
           
@@ -378,10 +303,11 @@ export default function AdminView({ complaints, userName, setUserName }) {
                   className="w-full bg-[#F5F5F5] border border-[#E5E5E5] text-[#111111] text-xs rounded-xl px-3 py-2 focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#FF6B00]/20 focus:border-[#FF6B00] transition-all cursor-pointer font-medium"
                 >
                   <option value="all">All Departments</option>
-                  <option value="Public Works">Public Works</option>
-                  <option value="Sanitation">Sanitation</option>
-                  <option value="Electrical">Electrical</option>
-                  <option value="Water Supply">Water Supply</option>
+                  {dynamicDepartments.map((deptName) => (
+                    <option key={deptName} value={deptName}>
+                      {deptName}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>

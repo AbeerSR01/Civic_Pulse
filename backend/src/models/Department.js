@@ -94,6 +94,62 @@ export const Department = {
   },
 
   /**
+   * Find department by ID
+   */
+  async findById(id) {
+    const text = `
+      SELECT id, name, code, description, contact_email AS "contactEmail",
+             assigned_categories AS "assignedCategories", is_active AS "isActive",
+             created_at AS "createdAt"
+      FROM departments
+      WHERE id = $1
+      LIMIT 1
+    `;
+    const res = await query(text, [id]);
+    return res.rows[0] || null;
+  },
+
+  /**
+   * Update department details
+   */
+  async update(id, { description, contactEmail, assignedCategories, isActive }) {
+    const updates = [];
+    const values = [];
+    let idx = 1;
+
+    if (description !== undefined) {
+      updates.push(`description = $${idx++}`);
+      values.push(description);
+    }
+    if (contactEmail !== undefined) {
+      updates.push(`contact_email = $${idx++}`);
+      values.push(contactEmail);
+    }
+    if (assignedCategories !== undefined) {
+      updates.push(`assigned_categories = $${idx++}`);
+      values.push(assignedCategories);
+    }
+    if (isActive !== undefined) {
+      updates.push(`is_active = $${idx++}`);
+      values.push(Boolean(isActive));
+    }
+
+    if (updates.length === 0) return this.findById(id);
+    values.push(id);
+
+    const text = `
+      UPDATE departments
+      SET ${updates.join(", ")}
+      WHERE id = $${idx}
+      RETURNING id, name, code, description, contact_email AS "contactEmail",
+                assigned_categories AS "assignedCategories", is_active AS "isActive",
+                created_at AS "createdAt"
+    `;
+    const res = await query(text, values);
+    return res.rows[0] || null;
+  },
+
+  /**
    * Clean all departments (for seed script)
    */
   async deleteAll() {

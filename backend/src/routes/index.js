@@ -10,6 +10,7 @@ import authRoutes from "./auth.routes.js";
 import userRoutes from "./user.routes.js";
 import complaintRoutes from "./complaint.routes.js";
 import departmentRoutes from "./department.routes.js";
+import adminRoutes from "./admin.routes.js";
 import { query, isPgConnected } from "../config/db.js";
 import { ApiResponse } from "../utils/apiResponse.js";
 
@@ -27,10 +28,21 @@ router.get("/", (req, res) => {
         endpoints: {
           health: "GET /api/health",
           auth: {
-            register: "POST /api/auth/register",
-            login: "POST /api/auth/login",
+            register: "POST /api/auth/register (CITIZEN only)",
+            login: "POST /api/auth/login (email or mobile + portal)",
+            otpRequest: "POST /api/auth/otp/request",
+            otpVerify: "POST /api/auth/otp/verify",
+            forgotPassword: "POST /api/auth/forgot-password",
+            resetPassword: "POST /api/auth/reset-password",
+            logout: "POST /api/auth/logout",
             verify: "POST /api/auth/verify",
             me: "GET /api/auth/me",
+          },
+          admin: {
+            users: "GET /api/admin/users (CITY_ADMIN)",
+            createStaff: "POST /api/admin/staff (CITY_ADMIN)",
+            updateStaff: "PATCH /api/admin/staff/:id (CITY_ADMIN)",
+            createAdmin: "POST /api/admin/admins (Super Admin only)",
           },
           complaints: {
             list: "GET /api/complaints",
@@ -75,6 +87,7 @@ router.get("/health", async (req, res) => {
 
 // Mount Resource Routers
 router.use("/auth", authRoutes);
+router.use("/admin", adminRoutes);
 router.use("/users", userRoutes);
 router.use("/complaints", complaintRoutes);
 router.use("/departments", departmentRoutes);
