@@ -1,7 +1,7 @@
 /**
  * complaint.routes.js
- * 
- * Complaint Endpoints Router.
+ *
+ * Complaint Endpoints Router with strict RBAC protection.
  */
 
 import express from "express";
@@ -13,8 +13,9 @@ import {
   upvoteComplaintHandler,
   resolveComplaintHandler,
 } from "../controllers/complaint.controller.js";
-import { verifyToken, optionalAuth } from "../middleware/auth.js";
+import { verifyToken } from "../middleware/auth.js";
 import { requireRole } from "../middleware/roles.js";
+import { ROLES } from "../utils/rbac.js";
 import {
   upload,
   processComplaintPhoto,
@@ -23,36 +24,38 @@ import {
 
 const router = express.Router();
 
-// POST /api/complaints - Create a new complaint (supports multipart photo upload or JSON)
+// Every complaint endpoint requires a valid authenticated session
+router.use(verifyToken);
+
+// POST /api/complaints - Citizens report new complaints
 router.post(
   "/",
-  optionalAuth,
+  requireRole(ROLES.CITIZEN),
   upload.single("photo"),
   processComplaintPhoto,
   createComplaintHandler
 );
 
-// GET /api/complaints - List complaints with query filters (status, category, department, search, pagination)
+// GET /api/complaints - Scoped by role (DEPARTMENT_STAFF strictly sees own dept)
 router.get("/", getComplaintsHandler);
 
-// GET /api/complaints/:id - Get a single complaint by MongoDB ObjectId or Ticket ID ("COMP-101")
+// GET /api/complaints/:id - Single complaint (DEPARTMENT_STAFF strictly own dept)
 router.get("/:id", getComplaintByIdHandler);
 
-// PATCH /api/complaints/:id/status - Update complaint status (Admin, Department Staff, or Citizen Verification)
+// PATCH /api/complaints/:id/status - Staff updates status OR Citizen verifies own complaint
 router.patch(
   "/:id/status",
-  optionalAuth,
+  requireRole(ROLES.DEPARTMENT_STAFF, ROLES.CITIZEN),
   updateComplaintStatusHandler
 );
 
-// POST /api/complaints/:id/upvote - Upvote a complaint (prevents duplicate upvotes)
-router.post("/:id/upvote", optionalAuth, upvoteComplaintHandler);
+// POST /api/complaints/:id/upvote - Citizens upvote existing complaints
+router.post("/:id/upvote", requireRole(ROLES.CITIZEN), upvoteComplaintHandler);
 
-// POST /api/complaints/:id/resolve - Resolve complaint with mandatory proof photo upload
+// POST /api/complaints/:id/resolve - Department staff uploads resolution proof
 router.post(
   "/:id/resolve",
-  verifyToken,
-  requireRole("admin", "department"),
+  requireRole(ROLES.DEPARTMENT_STAFF),
   upload.single("resolutionProof"),
   processResolutionProof,
   resolveComplaintHandler

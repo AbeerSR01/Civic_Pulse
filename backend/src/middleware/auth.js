@@ -1,100 +1,104 @@
 /**
  * auth.js
- * 
+ *
  * Express JWT Authentication Verification Middleware.
- * 
- * Verifies JWT in the "Authorization: Bearer <token>" header,
- * decodes the user ID and attaches the authenticated PostgreSQL `req.user`.
+ * Loads authoritative user profile + role-specific metadata (employeeId / adminId) from DB.
  */
 
 import jwt from "jsonwebtoken";
 import User from "../models/User.js";
+import DepartmentEmployee from "../models/DepartmentEmployee.js";
+import CityAdministrator from "../models/CityAdministrator.js";
 import { ApiError } from "../utils/apiError.js";
+import { ROLES, sanitizeUser } from "../utils/rbac.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "civic_pulse_jwt_secret_key_sih2025_secure_token";
+const TOKEN_EXPIRY = process.env.JWT_EXPIRES_IN || "24h";
 
-/**
- * Generate a JWT token for a user
- * @param {Object} user - User record from PostgreSQL
- * @returns {string} Signed JWT token
- */
 export function generateToken(user) {
   return jwt.sign(
     {
+      sub: user.id,
       id: user.id,
-      email: user.email,
-      role: user.role,
-      department: user.department,
+      tv: user.tokenVersion || 0,
     },
     JWT_SECRET,
-    { expiresIn: "7d" }
+    { expiresIn: TOKEN_EXPIRY }
   );
 }
 
 /**
- * Mandatory Authentication Middleware
- * Requires a valid Bearer JWT token in Authorization header.
+ * Attach non-sensitive role-specific identifiers (employeeId / designation / adminId)
  */
+export async function enrichSafeUser(user) {
+  const safe = sanitizeUser(user);
+  if (!safe) return null;
+
+  if (safe.role === ROLES.DEPARTMENT_STAFF) {
+    const emp = await DepartmentEmployee.findByUserId(safe.id);
+    if (emp) {
+      safe.employeeId = emp.employeeId;
+      safe.designation = emp.designation;
+      safe.registrationStatus = emp.registrationStatus;
+    }
+  } else if (safe.role === ROLES.CITY_ADMIN) {
+    const adm = await CityAdministrator.findByUserId(safe.id, false);
+    if (adm) {
+      safe.adminId = adm.adminId;
+      safe.accountStatus = adm.accountStatus;
+    }
+  }
+
+  return safe;
+}
+
 export async function verifyToken(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      throw new ApiError(401, "Authorization header missing or malformed. Expected 'Bearer <token>'");
+      throw new ApiError(401, "Authentication required. Please log in to continue.");
     }
 
     const token = authHeader.split(" ")[1];
-
-    // Check for Dev / Mock Token Bypass mode (useful for offline hackathon testing)
-    if (process.env.ALLOW_DEV_AUTH_BYPASS === "true" && token.startsWith("dev-")) {
-      let devRole = "citizen";
-      if (token.includes("admin")) devRole = "admin";
-      if (token.includes("department")) devRole = "department";
-
-      let devUser = await User.findByEmail(`${devRole}@civicpulse.org`);
-      if (!devUser) {
-        devUser = await User.create({
-          name: `Demo ${devRole.charAt(0).toUpperCase() + devRole.slice(1)}`,
-          email: `${devRole}@civicpulse.org`,
-          passwordHash: "$2a$10$abcdefghijklmnopqrstuvwxyz0123456789", // placeholder
-          role: devRole,
-          department: devRole === "department" ? "Public Works" : null,
-        });
-      }
-
-      req.user = devUser;
-      return next();
+    if (!token) {
+      throw new ApiError(401, "Authentication token is missing.");
     }
 
-    // Verify JWT Token
     let decoded;
     try {
       decoded = jwt.verify(token, JWT_SECRET);
     } catch (err) {
-      throw new ApiError(401, `Invalid or expired authentication token: ${err.message}`);
+      throw new ApiError(401, `Invalid or expired authentication session: ${err.message}`);
     }
 
-    // Fetch user from PostgreSQL
-    const user = await User.findById(decoded.id);
+    const userId = decoded.sub || decoded.id;
+    const user = await User.findById(userId);
     if (!user) {
-      throw new ApiError(401, "User belonging to this token no longer exists");
+      throw new ApiError(401, "Account belonging to this session no longer exists.");
     }
 
-    req.user = user;
+    if (user.isActive === false) {
+      throw new ApiError(403, "This account has been deactivated. Please contact city administration.");
+    }
+
+    const tokenTv = Number(decoded.tv || 0);
+    const dbTv = Number(user.tokenVersion || 0);
+    if (tokenTv !== dbTv) {
+      throw new ApiError(401, "Session has been invalidated. Please log in again.");
+    }
+
+    req.user = await enrichSafeUser(user);
     next();
   } catch (error) {
     if (error instanceof ApiError) {
       return next(error);
     }
     console.error("🔒 [Auth Middleware Error]:", error.message);
-    return next(new ApiError(401, `Authentication failed: ${error.message}`));
+    return next(new ApiError(401, "Authentication failed."));
   }
 }
 
-/**
- * Optional Authentication Middleware
- * If token is provided, decodes and attaches req.user. If absent, proceeds without error.
- */
 export async function optionalAuth(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {

@@ -365,12 +365,13 @@ export const Complaint = {
     const dbId = complaint.dbId || complaint._id || (typeof complaint.id === "number" ? complaint.id : null);
     const previousStatus = complaint.status;
     const isResolved = status === "Resolved";
+    const savesProof = isResolved || status === "Pending Verification";
     const finalResolutionUrl = resolutionProofUrl || complaint.resolutionProofUrl;
 
     const updateText = `
       UPDATE complaints
       SET status = $1::varchar,
-          resolution_proof_url = CASE WHEN $1::text = 'Resolved' THEN $2 ELSE resolution_proof_url END,
+          resolution_proof_url = CASE WHEN $1::text IN ('Resolved', 'Pending Verification') AND $2::text IS NOT NULL THEN $2 ELSE resolution_proof_url END,
           resolved_by = CASE WHEN $1::text = 'Resolved' THEN $3 ELSE resolved_by END,
           resolved_at = CASE WHEN $1::text = 'Resolved' THEN CURRENT_TIMESTAMP ELSE resolved_at END,
           resolution_remarks = CASE WHEN $1::text = 'Resolved' THEN $4 ELSE resolution_remarks END,
@@ -381,7 +382,7 @@ export const Complaint = {
 
     await query(updateText, [
       status,
-      finalResolutionUrl,
+      savesProof ? finalResolutionUrl : null,
       changedBy,
       remarks || (isResolved ? "Issue resolved." : null),
       dbId,
@@ -399,7 +400,7 @@ export const Complaint = {
         changedBy,
         officerName || "Department Officer",
         remarks,
-        isResolved ? finalResolutionUrl : null,
+        savesProof ? finalResolutionUrl : null,
       ]
     );
 

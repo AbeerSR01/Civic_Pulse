@@ -12,15 +12,12 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
-  User,
-  ArrowRight,
   ShieldCheck,
   RotateCcw,
   Check,
   Search,
   X,
-  Eye,
-  Flame
+  Eye
 } from "lucide-react";
 import { CATEGORY_LABELS } from "../utils/departmentAssigner";
 import { calculatePriority, isSLAOverdue } from "../utils/priorityCalculator";
@@ -35,14 +32,16 @@ export default function CitizenView({
   onAddComplaint,
   onUpvote,
   onVerifyResolution,
-  userName,
-  setUserName,
+  user,
 }) {
-  // Input state for sign-in
-  const [loginInput, setLoginInput] = useState("");
+  const userName = user?.name || "Citizen";
+  const currentUserId = user?.id;
 
   // Duplicate match result state (Temporary UI State: null = normalMode, object = duplicateMode)
   const [duplicateResult, setDuplicateResult] = useState(null);
+
+  // Feed scope ('all' | 'mine')
+  const [feedScope, setFeedScope] = useState("all");
 
   // Form input fields
   const [category, setCategory] = useState("pothole");
@@ -68,26 +67,16 @@ export default function CitizenView({
   // Lightbox modal state
   const [lightboxImage, setLightboxImage] = useState(null);
 
-  // Track complaints already upvoted by this user
-  const [votedIds, setVotedIds] = useState(() => {
-    try {
-      const saved = localStorage.getItem(`civic_upvotes_${userName || "default"}`);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Track complaints already upvoted by this user (seeded from authoritative DB upvoteUserIds)
+  const [votedIds, setVotedIds] = useState([]);
 
   useEffect(() => {
-    if (userName) {
-      try {
-        const saved = localStorage.getItem(`civic_upvotes_${userName}`);
-        if (saved) setVotedIds(JSON.parse(saved));
-      } catch {
-        // ignore
-      }
-    }
-  }, [userName]);
+    if (!currentUserId) return;
+    const serverVoted = complaints
+      .filter((c) => Array.isArray(c.upvoteUserIds) && c.upvoteUserIds.map(Number).includes(Number(currentUserId)))
+      .flatMap((c) => [c.id, c.ticketId, c.dbId].filter(Boolean));
+    setVotedIds(serverVoted);
+  }, [complaints, currentUserId]);
 
   const handleCitizenUpvote = async (complaintId) => {
     if (votedIds.includes(complaintId)) {
@@ -98,16 +87,13 @@ export default function CitizenView({
 
     const result = await onUpvote(complaintId);
 
-    const updated = [...votedIds, complaintId];
-    setVotedIds(updated);
-    try {
-      localStorage.setItem(`civic_upvotes_${userName || "default"}`, JSON.stringify(updated));
-    } catch {
-      // ignore
+    if (result?.success || result?.alreadyUpvoted) {
+      setVotedIds((prev) => (prev.includes(complaintId) ? prev : [...prev, complaintId]));
     }
 
     // If duplicateResult is currently active and matches this complaint, update its upvote count locally
     if (
+      result?.success &&
       duplicateResult &&
       (duplicateResult.id === complaintId ||
         duplicateResult.ticketId === complaintId ||
@@ -117,8 +103,8 @@ export default function CitizenView({
         prev
           ? {
               ...prev,
-              upvotes: (prev.upvotes || prev.upvoteCount || 0) + 1,
-              upvoteCount: (prev.upvoteCount || prev.upvotes || 0) + 1,
+              upvotes: result.upvoteCount ?? (prev.upvotes || prev.upvoteCount || 0) + 1,
+              upvoteCount: result.upvoteCount ?? (prev.upvoteCount || prev.upvotes || 0) + 1,
             }
           : prev
       );
@@ -126,101 +112,13 @@ export default function CitizenView({
 
     if (result?.alreadyUpvoted) {
       setSuccessMessage("Your upvote was already recorded in the database.");
-    } else {
+    } else if (result?.success) {
       setSuccessMessage("Upvote recorded! Issue priority score increased.");
+    } else {
+      setSuccessMessage(result?.error || "Could not record upvote.");
     }
     setTimeout(() => setSuccessMessage(""), 4000);
   };
-
-  // Sign-in Screen
-  if (!userName) {
-    const demoProfiles = [
-      { name: "Rahul Sharma", role: "Ward 4 Resident", area: "Downtown" },
-      { name: "Priya Singh", role: "Sector 9 Community Lead", area: "North Sector" },
-      { name: "Aarav Gupta", role: "Active Citizen", area: "West District" },
-    ];
-
-    return (
-      <div className="max-w-lg mx-auto px-4 py-16">
-        <div className="bg-white p-8 sm:p-10 rounded-2xl shadow-xs border border-[#E5E5E5] text-center space-y-6">
-          <div className="w-12 h-12 bg-[#FFF1E6] text-[#FF6B00] rounded-xl flex items-center justify-center mx-auto border border-[#FF6B00]/20">
-            <User className="w-6 h-6" />
-          </div>
-
-          <div>
-            <h2 className="text-xl font-bold text-[#111111] tracking-tight">Citizen Portal Sign-In</h2>
-            <p className="text-xs text-[#6B6B6B] mt-1.5 leading-relaxed">
-              Enter your name to report neighborhood issues, track community fixes, and verify municipal work.
-            </p>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (loginInput.trim()) {
-                setUserName(loginInput.trim());
-              }
-            }}
-            className="space-y-4 text-left"
-          >
-            <div>
-              <label className="block text-xs font-bold text-[#111111] uppercase tracking-wider mb-1.5">
-                Full Name
-              </label>
-              <input
-                type="text"
-                required
-                value={loginInput}
-                onChange={(e) => setLoginInput(e.target.value)}
-                placeholder="e.g. Rahul Sharma"
-                className="w-full bg-[#F5F5F5] border border-[#E5E5E5] text-[#111111] rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#FF6B00]/20 focus:border-[#FF6B00] transition-all placeholder:text-[#6B6B6B]/60"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full bg-[#FF6B00] hover:bg-[#e55f00] text-white font-bold py-2.5 rounded-xl shadow-xs hover:shadow transition-all text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-            >
-              <span>Continue to Citizen Portal</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </form>
-
-          {/* Quick Demo Profiles */}
-          <div className="pt-4 border-t border-[#E5E5E5] text-left">
-            <p className="text-[11px] font-bold text-[#6B6B6B] uppercase tracking-wider mb-2.5">
-              Or pick a demo profile:
-            </p>
-            <div className="grid grid-cols-1 gap-2">
-              {demoProfiles.map((profile) => (
-                <button
-                  key={profile.name}
-                  type="button"
-                  onClick={() => setUserName(profile.name)}
-                  className="flex items-center justify-between p-2.5 rounded-xl border border-[#E5E5E5] hover:border-[#FF6B00] hover:bg-[#FFF1E6]/50 text-left transition group cursor-pointer bg-[#F5F5F5]/60"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-[#111111] text-white flex items-center justify-center font-bold text-xs">
-                      {profile.name[0]}
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold text-[#111111] group-hover:text-[#FF6B00] transition">
-                        {profile.name}
-                      </p>
-                      <p className="text-[11px] text-[#6B6B6B]">{profile.role}</p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] text-[#6B6B6B] group-hover:text-[#FF6B00] font-semibold flex items-center gap-0.5">
-                    Select <ArrowRight className="w-3 h-3" />
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   // Geolocation Handler
   const handleGetLocation = () => {
@@ -328,25 +226,29 @@ export default function CitizenView({
       lng: finalLng,
     };
 
-    const result = await onAddComplaint(newComplaint);
+    try {
+      const result = await onAddComplaint(newComplaint);
 
-    // If an active duplicate was detected in PostgreSQL database
-    if (result && result.isDuplicate && result.duplicateComplaint) {
-      setDuplicateResult(result.duplicateComplaint);
-      return;
+      // If an active duplicate was detected in PostgreSQL database
+      if (result && result.isDuplicate && result.duplicateComplaint) {
+        setDuplicateResult(result.duplicateComplaint);
+        return;
+      }
+
+      setSuccessMessage("Issue successfully reported! Routed to the respective city department.");
+      setTimeout(() => setSuccessMessage(""), 5000);
+
+      setDescription("");
+      setLocation("");
+      setPhotoFile(null);
+      setPhotoPreview(null);
+      setCategory("pothole");
+      setCoords(null);
+      setGeoStatus("idle");
+      setGeoMessage("");
+    } catch (err) {
+      alert(err.message || "Failed to submit complaint. Please try again.");
     }
-
-    setSuccessMessage("Issue successfully reported! Routed to the respective city department.");
-    setTimeout(() => setSuccessMessage(""), 5000);
-
-    setDescription("");
-    setLocation("");
-    setPhotoFile(null);
-    setPhotoPreview(null);
-    setCategory("pothole");
-    setCoords(null);
-    setGeoStatus("idle");
-    setGeoMessage("");
   };
 
   const getStatusBadge = (status) => {
@@ -381,15 +283,21 @@ export default function CitizenView({
   };
 
   const filteredComplaints = complaints.filter((item) => {
+    const isOwner =
+      item.isOwner === true ||
+      (item.reportedBy?.id && Number(item.reportedBy.id) === Number(currentUserId));
+
+    const matchesScope = feedScope === "all" || isOwner;
+
     const matchesSearch =
-      item.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.location.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.id.toLowerCase().includes(searchQuery.toLowerCase());
+      (item.description || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (item.location || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (item.id || "").toLowerCase().includes(searchQuery.toLowerCase());
 
     const matchesCategory =
       selectedCategoryFilter === "all" || item.category === selectedCategoryFilter;
 
-    return matchesSearch && matchesCategory;
+    return matchesScope && matchesSearch && matchesCategory;
   });
 
   return (
@@ -412,15 +320,6 @@ export default function CitizenView({
             <span className="text-[#6B6B6B]">Citizen: </span>
             <strong className="text-[#111111] font-bold">{userName}</strong>
           </div>
-          <button
-            onClick={() => {
-              setUserName("");
-              setLoginInput("");
-            }}
-            className="text-[11px] font-bold text-[#111111] hover:text-[#FF6B00] bg-[#F5F5F5] hover:bg-[#FFF1E6] border border-[#E5E5E5] px-2.5 py-1 rounded-lg transition cursor-pointer"
-          >
-            Switch
-          </button>
         </div>
       </div>
 
@@ -798,7 +697,7 @@ export default function CitizenView({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-extrabold text-[#111111] flex items-center gap-2">
-                  <span>Community Issue Stream</span>
+                  <span>{feedScope === "mine" ? "My Reported Complaints" : "Community Issue Stream"}</span>
                   <span className="bg-[#F5F5F5] text-[#111111] text-xs px-2 py-0.5 rounded-full font-mono font-bold border border-[#E5E5E5]">
                     {filteredComplaints.length}
                   </span>
@@ -806,6 +705,30 @@ export default function CitizenView({
                 <p className="text-[11px] text-[#6B6B6B]">
                   Upvotes dynamically increase the issue priority score in department queues.
                 </p>
+              </div>
+              <div className="inline-flex items-center bg-[#F5F5F5] p-1 rounded-xl border border-[#E5E5E5] self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setFeedScope("all")}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    feedScope === "all"
+                      ? "bg-white text-[#111111] shadow-2xs border border-[#E5E5E5]"
+                      : "text-[#6B6B6B] hover:text-[#111111]"
+                  }`}
+                >
+                  Nearby Issues
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFeedScope("mine")}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    feedScope === "mine"
+                      ? "bg-white text-[#111111] shadow-2xs border border-[#E5E5E5]"
+                      : "text-[#6B6B6B] hover:text-[#111111]"
+                  }`}
+                >
+                  My Complaints
+                </button>
               </div>
             </div>
 
@@ -872,7 +795,9 @@ export default function CitizenView({
               {filteredComplaints.map((item) => {
                 const priority = calculatePriority(item);
                 const overdue = isSLAOverdue(item);
-                const isBelongingToCitizen = !item.createdBy || item.createdBy === userName;
+                const isBelongingToCitizen =
+                  item.isOwner === true ||
+                  (item.reportedBy?.id && Number(item.reportedBy.id) === Number(currentUserId));
                 const isPendingVerification = item.status === "Pending Verification";
                 const isAlreadyUpvoted =
                   votedIds.includes(item.id) ||

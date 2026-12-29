@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import {
   Building2,
   CheckCircle2,
-  Clock,
   Image as ImageIcon,
   MapPin,
   Upload,
@@ -10,12 +9,9 @@ import {
   Check,
   X,
   ThumbsUp,
-  User,
-  ArrowRight,
   RotateCcw,
   Eye
 } from "lucide-react";
-import { CATEGORY_LABELS } from "../utils/departmentAssigner";
 import { calculatePriority, isSLAOverdue } from "../utils/priorityCalculator";
 
 /**
@@ -26,13 +22,10 @@ import { calculatePriority, isSLAOverdue } from "../utils/priorityCalculator";
 export default function DepartmentView({
   complaints,
   onStatusChange,
-  userName,
-  setUserName,
+  user,
 }) {
-  // Input state for sign-in
-  const [loginInput, setLoginInput] = useState("");
-
-  const [selectedDepartment, setSelectedDepartment] = useState("Public Works");
+  const userName = user?.name || "Department Officer";
+  const selectedDepartment = user?.department || "Unassigned Department";
 
   // State for resolution proof modal
   const [resolvingComplaintId, setResolvingComplaintId] = useState(null);
@@ -42,95 +35,9 @@ export default function DepartmentView({
   // Lightbox modal state
   const [lightboxImage, setLightboxImage] = useState(null);
 
-  const DEPARTMENTS = ["Public Works", "Sanitation", "Electrical", "Water Supply"];
-
-  // Sign-in Screen
-  if (!userName) {
-    const demoOfficers = [
-      { name: "Officer Anita Roy", dept: "Public Works", role: "Field Engineer" },
-      { name: "Officer Rajesh Kumar", dept: "Sanitation", role: "Zone Inspector" },
-      { name: "Officer Vikram Sen", dept: "Electrical", role: "Grid Supervisor" },
-      { name: "Officer Meera Rao", dept: "Water Supply", role: "Pipeline Manager" },
-    ];
-
-    return (
-      <div className="max-w-lg mx-auto px-4 py-16">
-        <div className="bg-white p-8 sm:p-10 rounded-2xl shadow-xs border border-[#E5E5E5] text-center space-y-6">
-          <div className="w-12 h-12 bg-[#111111] text-[#FF6B00] rounded-xl flex items-center justify-center mx-auto border border-[#111111]">
-            <Building2 className="w-6 h-6" />
-          </div>
-
-          <div>
-            <h2 className="text-xl font-bold text-[#111111] tracking-tight">Department Portal Sign-In</h2>
-            <p className="text-xs text-[#6B6B6B] mt-1.5 leading-relaxed">
-              Enter your officer name or ID to manage assigned municipal tickets and upload mandatory resolution proof.
-            </p>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (loginInput.trim()) {
-                setUserName(loginInput.trim());
-              }
-            }}
-            className="space-y-4 text-left"
-          >
-            <div>
-              <label className="block text-xs font-bold text-[#111111] uppercase tracking-wider mb-1.5">
-                Officer Name / Badge ID
-              </label>
-              <input
-                type="text"
-                required
-                value={loginInput}
-                onChange={(e) => setLoginInput(e.target.value)}
-                placeholder="e.g. Officer Anita Roy"
-                className="w-full bg-[#F5F5F5] border border-[#E5E5E5] text-[#111111] rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#FF6B00]/20 focus:border-[#FF6B00] transition-all placeholder:text-[#6B6B6B]/60"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full bg-[#111111] hover:bg-black text-white font-bold py-2.5 rounded-xl shadow-xs hover:shadow transition-all text-sm flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-            >
-              <span>Continue to Department Portal</span>
-              <ArrowRight className="w-4 h-4 text-[#FF6B00]" />
-            </button>
-          </form>
-
-          {/* Quick Demo Officer Profiles */}
-          <div className="pt-4 border-t border-[#E5E5E5] text-left">
-            <p className="text-[11px] font-bold text-[#6B6B6B] uppercase tracking-wider mb-2.5">
-              Or select an officer profile:
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {demoOfficers.map((profile) => (
-                <button
-                  key={profile.name}
-                  type="button"
-                  onClick={() => {
-                    setUserName(profile.name);
-                    setSelectedDepartment(profile.dept);
-                  }}
-                  className="flex flex-col p-2.5 rounded-xl border border-[#E5E5E5] hover:border-[#FF6B00] hover:bg-[#FFF1E6]/40 text-left transition group cursor-pointer bg-[#F5F5F5]/60"
-                >
-                  <p className="text-xs font-bold text-[#111111] group-hover:text-[#FF6B00] transition">
-                    {profile.name}
-                  </p>
-                  <p className="text-[11px] text-[#FF6B00] font-bold">{profile.dept}</p>
-                  <p className="text-[10px] text-[#6B6B6B]">{profile.role}</p>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
+  // Strictly show only complaints belonging to the authenticated staff member's assigned department
   const departmentComplaints = complaints.filter(
-    (c) => c.department === selectedDepartment
+    (c) => (c.department || "").toLowerCase() === selectedDepartment.toLowerCase()
   );
 
   const deptPending = departmentComplaints.filter((c) => c.status === "Pending").length;
@@ -198,35 +105,20 @@ export default function DepartmentView({
               <span className="text-xs text-[#6B6B6B]">
                 Officer: <strong className="text-[#111111] font-bold">{userName}</strong>
               </span>
-              <button
-                onClick={() => {
-                  setUserName("");
-                  setLoginInput("");
-                }}
-                className="text-[11px] font-bold text-[#111111] hover:text-[#FF6B00] bg-white hover:bg-[#FFF1E6] px-2 py-0.5 rounded-md border border-[#E5E5E5] transition cursor-pointer"
-              >
-                Switch
-              </button>
             </div>
           </div>
         </div>
 
-        {/* Department Switcher Tabs & Quick Queue Stats */}
+        {/* Locked Assigned Department Badge & Quick Queue Stats */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-3 border-t border-[#E5E5E5]">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
-            {DEPARTMENTS.map((dept) => (
-              <button
-                key={dept}
-                onClick={() => setSelectedDepartment(dept)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                  selectedDepartment === dept
-                    ? "bg-[#111111] text-white shadow-2xs"
-                    : "bg-[#F5F5F5] text-[#6B6B6B] hover:text-[#111111] hover:bg-[#E5E5E5]"
-                }`}
-              >
-                {dept}
-              </button>
-            ))}
+          <div className="flex items-center gap-2 text-xs">
+            <span className="px-3.5 py-1.5 rounded-xl font-bold bg-[#111111] text-white shadow-2xs inline-flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#FF6B00]" />
+              Assigned Department: {selectedDepartment}
+            </span>
+            <span className="text-[11px] text-[#6B6B6B]">
+              Access restricted to your department&apos;s queue only.
+            </span>
           </div>
 
           {/* Mini department queue stats */}

@@ -1,6 +1,6 @@
 -- ============================================================================
 -- Civic Pulse PostgreSQL Relational Database Schema
--- SIH Project Backend: Express + PostgreSQL
+-- SIH25031 Project Backend: Express + PostgreSQL with Strict 3-Portal RBAC
 -- ============================================================================
 
 -- 1. Municipal Departments Table
@@ -15,21 +15,105 @@ CREATE TABLE IF NOT EXISTS departments (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
--- 2. Users Table (Citizens, Administrators, Department Officers)
+-- 2. Users Table (Citizens, Department Staff, City Administrators)
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY,
     name VARCHAR(150) NOT NULL,
     email VARCHAR(255) UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
-    role VARCHAR(50) DEFAULT 'citizen' CHECK (role IN ('citizen', 'admin', 'department')),
+    role VARCHAR(50) NOT NULL DEFAULT 'CITIZEN'
+        CHECK (role IN ('CITIZEN', 'DEPARTMENT_STAFF', 'CITY_ADMIN')),
     department VARCHAR(100) REFERENCES departments(name) ON DELETE SET NULL,
     phone_number VARCHAR(50),
+    normalized_phone VARCHAR(20) UNIQUE,
     avatar_url TEXT,
+    is_super_admin BOOLEAN DEFAULT FALSE,
+    is_active BOOLEAN DEFAULT TRUE,
+    account_status VARCHAR(30) DEFAULT 'ACTIVE' CHECK (account_status IN ('ACTIVE', 'SUSPENDED', 'DEACTIVATED')),
+    token_version INTEGER DEFAULT 0,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
--- 3. Civic Complaints Table
+-- 3. Pre-Approved Department Employee Registry (Managed by City Administration)
+CREATE TABLE IF NOT EXISTS employee_registry (
+    id SERIAL PRIMARY KEY,
+    employee_id VARCHAR(64) UNIQUE NOT NULL,
+    department_id INTEGER REFERENCES departments(id) ON DELETE CASCADE,
+    department_name VARCHAR(100) NOT NULL,
+    designation VARCHAR(120) NOT NULL,
+    expected_name VARCHAR(150),
+    is_claimed BOOLEAN DEFAULT FALSE,
+    claimed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    claimed_at TIMESTAMP WITH TIME ZONE
+);
+
+-- 4. Registered Department Employees Table
+CREATE TABLE IF NOT EXISTS department_employees (
+    id SERIAL PRIMARY KEY,
+    employee_id VARCHAR(64) UNIQUE NOT NULL,
+    user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+    designation VARCHAR(120) NOT NULL,
+    registration_status VARCHAR(30) DEFAULT 'VERIFIED' CHECK (registration_status IN ('VERIFIED', 'SUSPENDED', 'REVOKED')),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 5. City Administrators Table (Separate Admin ID & Hashed Login Access Key)
+CREATE TABLE IF NOT EXISTS city_administrators (
+    id SERIAL PRIMARY KEY,
+    admin_id VARCHAR(64) UNIQUE NOT NULL,
+    user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    admin_login_key_hash VARCHAR(255) NOT NULL,
+    account_status VARCHAR(30) DEFAULT 'ACTIVE' CHECK (account_status IN ('ACTIVE', 'SUSPENDED', 'REVOKED')),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 6. One-Time Special Admin Registration Keys (Stored ONLY as SHA-256 hash)
+CREATE TABLE IF NOT EXISTS admin_registration_keys (
+    id SERIAL PRIMARY KEY,
+    key_hash VARCHAR(128) UNIQUE NOT NULL,
+    label VARCHAR(120) DEFAULT 'Authorized Admin Invite',
+    is_used BOOLEAN DEFAULT FALSE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    used_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    used_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 7. Security & Registration Audit Logs
+CREATE TABLE IF NOT EXISTS auth_audit_logs (
+    id SERIAL PRIMARY KEY,
+    event_type VARCHAR(60) NOT NULL,
+    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    identifier VARCHAR(255),
+    role VARCHAR(50),
+    success BOOLEAN NOT NULL DEFAULT TRUE,
+    ip_address VARCHAR(64),
+    details TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 8. OTP & Password Reset Tokens Table (hashed codes, single-use, expiring)
+CREATE TABLE IF NOT EXISTS auth_otps (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose VARCHAR(30) NOT NULL CHECK (purpose IN ('LOGIN_OTP', 'PASSWORD_RESET')),
+    target VARCHAR(255) NOT NULL,
+    code_hash VARCHAR(128) NOT NULL,
+    attempts INTEGER DEFAULT 0,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    consumed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 9. Civic Complaints Table
 CREATE TABLE IF NOT EXISTS complaints (
     id SERIAL PRIMARY KEY,
     ticket_id VARCHAR(50) UNIQUE NOT NULL,
@@ -55,7 +139,7 @@ CREATE TABLE IF NOT EXISTS complaints (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
--- 4. Upvotes Table (Prevents duplicate upvoting per user via UNIQUE constraint)
+-- 10. Upvotes Table (Prevents duplicate upvoting per user via UNIQUE constraint)
 CREATE TABLE IF NOT EXISTS complaint_upvotes (
     id SERIAL PRIMARY KEY,
     complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
@@ -64,7 +148,7 @@ CREATE TABLE IF NOT EXISTS complaint_upvotes (
     UNIQUE(complaint_id, user_id)
 );
 
--- 5. Complaint Status History Audit Log
+-- 11. Complaint Status History Audit Log
 CREATE TABLE IF NOT EXISTS complaint_status_history (
     id SERIAL PRIMARY KEY,
     complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
@@ -85,4 +169,12 @@ CREATE INDEX IF NOT EXISTS idx_complaints_ticket_id ON complaints(ticket_id);
 CREATE INDEX IF NOT EXISTS idx_complaints_reported_by ON complaints(reported_by);
 CREATE INDEX IF NOT EXISTS idx_complaints_priority ON complaints(priority_score DESC);
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+CREATE INDEX IF NOT EXISTS idx_users_normalized_phone ON users(normalized_phone);
+CREATE INDEX IF NOT EXISTS idx_employee_registry_emp_id ON employee_registry(employee_id);
+CREATE INDEX IF NOT EXISTS idx_dept_employees_emp_id ON department_employees(employee_id);
+CREATE INDEX IF NOT EXISTS idx_city_admins_admin_id ON city_administrators(admin_id);
+CREATE INDEX IF NOT EXISTS idx_admin_reg_keys_hash ON admin_registration_keys(key_hash);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_event ON auth_audit_logs(event_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_auth_otps_user_purpose ON auth_otps(user_id, purpose);
 CREATE INDEX IF NOT EXISTS idx_upvotes_complaint ON complaint_upvotes(complaint_id);

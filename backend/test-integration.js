@@ -44,13 +44,15 @@ async function runTests() {
     name: "User A (Rahul)",
     email: "userA@civicpulse.org",
     passwordHash: "dummyHash",
-    role: "citizen",
+    role: "CITIZEN",
+    phoneNumber: "+91 90000 00001",
   });
   const userB = await User.create({
     name: "User B (Priya)",
     email: "userB@civicpulse.org",
     passwordHash: "dummyHash",
-    role: "citizen",
+    role: "CITIZEN",
+    phoneNumber: "+91 90000 00002",
   });
   console.log(`   ✅ Created User A (ID: ${userA.id}) and User B (ID: ${userB.id})`);
 
